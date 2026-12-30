@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IBS e CBS na NF-e</title>
+<style>
+:root{--f:#f3f6f5;--c:#fff;--t:#17262b;--l:#cfdbd8;--a:#0f6b62}
+*{box-sizing:border-box}
+body{margin:0;background:var(--f);color:var(--t);font:15px/1.5 "Segoe UI",sans-serif}
+main{max-width:980px;margin:auto;padding:20px}
+section{background:var(--c);border:1px solid var(--l);border-radius:6px;padding:18px;margin-bottom:14px}
+h1{font-size:24px}h2{font-size:17px;margin:0 0 12px;color:var(--a)}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+label{display:block}input:not([type=checkbox]):not([type=file]){width:100%;padding:7px;border:1px solid var(--l);border-radius:4px;font:inherit}
+button{background:var(--a);color:#fff;border:0;border-radius:4px;padding:10px 18px;font:inherit;cursor:pointer;margin-top:12px}
+button:disabled{opacity:.4;cursor:default}
+.w{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:6px;border-bottom:1px solid var(--l);text-align:right}th:first-child,td:first-child{text-align:left}
+td input{min-width:100px;text-align:right}
+#msg{white-space:pre-line;font-weight:600}.erro{color:#b3261e}
+</style>
+</head>
+<body><main>
+<h1>Atualizar IBS e CBS no XML da NF-e</h1>
+<section><h2>1. Selecionar XML</h2>
+<input type="file" id="arq" accept=".xml"><p id="info">O arquivo é processado somente neste computador.</p></section>
+
+<section id="cfg"><h2>2. Configurar parâmetros</h2>
+<div class="g">
+<label>CST IBS/CBS<input id="cst" value="000"></label>
+<label>cClassTrib<input id="cls" value="000001"></label>
+<label>IBS estadual (%)<input id="uf" value="0,1000"></label>
+<label>IBS municipal (%)<input id="mun" value="0,0000"></label>
+<label>CBS (%)<input id="cbs" value="0,9000"></label>
+</div>
+<p><label><input type="checkbox" id="doa"> Operação de doação (indDoacao = 1)</label></p>
+<p>Deduzir da base sugerida:
+<label><input type="checkbox" id="dIcms" checked> ICMS, FCP, DIFAL e ICMS monofásico</label>
+<label><input type="checkbox" id="dPis" checked> PIS e COFINS</label>
+<label><input type="checkbox" id="dIss" checked> ISSQN</label></p>
+<button id="calc" disabled>Calcular impostos</button></section>
+
+<section><h2>3. Conferir e baixar</h2>
+<p id="msg"></p><p id="res"></p>
+<div class="w"><table><thead><tr><th>Produto</th><th>Base de cálculo</th><th>IBS estadual</th><th>IBS municipal</th><th>CBS</th></tr></thead><tbody id="tb"></tbody></table></div>
+<button id="baixar" disabled>Baixar XML atualizado</button></section>
+</main>
+<script>
+const NS='http://www.portalfiscal.inf.br/nfe', $=id=>document.getElementById(id);
+let texto='', nome='', itens=[], saida='', ano=0;
+const filhos=(e,n)=>e?[...e.children].filter(c=>c.localName===n):[];
+const um=(e,n)=>filhos(e,n)[0];
+const todos=(e,n)=>[...e.getElementsByTagNameNS(NS,n)];
+const txt=(e,n)=>e?(todos(e,n)[0]?.textContent.trim()||''):'';
+const cent=s=>Math.round(Number(s||0)*100);
+const soma=(e,...ns)=>ns.reduce((a,n)=>a+(e?todos(e,n).reduce((b,x)=>b+cent(x.textContent),0):0),0);
+const xml=c=>(c/100).toFixed(2);
+const br=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const aviso=(m,erro)=>{$('msg').textContent=m;$('msg').className=erro?'erro':''};
+function limpar(){saida='';$('baixar').disabled=true;$('res').textContent='';aviso('')}
+
+function ler(){
+  const d=new DOMParser().parseFromString(texto,'application/xml');
+  if(d.getElementsByTagName('parsererror').length) throw Error('XML malformado.');
+  const nfe=d.documentElement.localName==='NFe'?d.documentElement:um(d.documentElement,'NFe');
+  const inf=um(nfe,'infNFe');
+  if(!inf||nfe.namespaceURI!==NS) throw Error('O arquivo não é uma NF-e.');
+  if(txt(um(inf,'ide'),'mod')!=='55') throw Error('Somente NF-e modelo 55 é aceita.');
+  if(!filhos(inf,'det').length) throw Error('A nota não tem produtos.');
+  return {d,nfe,inf};
+}
+
+$('arq').onchange=async e=>{
+  limpar();$('tb').textContent='';$('calc').disabled=true;itens=[];
+  const f=e.target.files[0]; if(!f) return;
+  try{
+    const buf=await f.arrayBuffer();
+    const cab=new TextDecoder().decode(buf.slice(0,200));
+    texto=new TextDecoder(/encoding=["'](iso-8859-1|windows-1252)/i.test(cab)?'windows-1252':'utf-8',{fatal:true}).decode(buf);
+    const {inf}=ler(), ide=um(inf,'ide'), emit=um(inf,'emit');
+    nome=f.name.replace(/\.xml$/i,'');
+    ano=Number((txt(ide,'dhEmi')||txt(ide,'dEmi')).slice(0,4));
+    const novo=ano>=2027;
+    $('uf').value=novo?'0,0500':'0,1000';
+    $('mun').value=novo?'0,0500':'0,0000';
+    $('cbs').value=novo?'10,4000':'0,9000';
+    $('info').textContent=`NF-e ${txt(ide,'nNF')}, série ${txt(ide,'serie')}, emitente ${txt(emit,'xNome')}, emissão em ${ano}, ${filhos(inf,'det').length} item(ns), vNF ${br(soma(um(um(inf,'total'),'ICMSTot'),'vNF'))}. Alíquotas de ${novo?'2027':'2026'} carregadas.`;
+    $('calc').disabled=false;
+    montar();
+  }catch(err){aviso(err.message,true)}
+};
+
+function base(det){
+  const p=um(det,'prod'), imp=um(det,'imposto');
+  let b=soma(p,'vProd','vFrete','vSeg','vOutro')-soma(p,'vDesc')+soma(um(imp,'II'),'vII')+soma(um(imp,'IS'),'vIS');
+  if($('dIcms').checked) b-=soma(um(imp,'ICMS'),'vICMS','vFCP','vICMSMono')+soma(um(imp,'ICMSUFDest'),'vICMSUFDest','vFCPUFDest');
+  if($('dPis').checked) b-=soma(um(imp,'PIS'),'vPIS')+soma(um(imp,'COFINS'),'vCOFINS');
+  if($('dIss').checked) b-=soma(um(imp,'ISSQN'),'vISSQN');
+  return b;
+}
+
+function montar(){
+  limpar();$('tb').textContent='';
+  itens=filhos(ler().inf,'det').map(det=>{
+    const tr=$('tb').insertRow(), i={base:base(det),cel:[]};
+    tr.insertCell().textContent=det.getAttribute('nItem')+'. '+txt(det,'xProd');
+    const inp=document.createElement('input');
+    inp.value=xml(i.base).replace('.',',');
+    inp.oninput=()=>{limpar();i.cel.forEach(c=>c.textContent='')};
+    tr.insertCell().append(inp);i.inp=inp;
+    i.cel=[0,1,2].map(()=>tr.insertCell());
+    return i;
+  });
+}
+['dIcms','dPis','dIss'].forEach(id=>$(id).onchange=()=>{if(texto&&!$('calc').disabled)montar()});
+['cst','cls','uf','mun','cbs','doa'].forEach(id=>$(id).oninput=()=>{limpar();itens.forEach(i=>i.cel.forEach(c=>c.textContent=''))});
+
+function num(s,campo){
+  s=s.trim();
+  if(!/^\d+([.,]\d{1,4})?$/.test(s)) throw Error('Valor inválido em '+campo+' (use, por exemplo, 1234,56, sem ponto de milhar).');
+  return Number(s.replace(',','.'));
+}
+function el(d,n,v){
+  const e=d.createElementNS(NS,n);
+  if(Array.isArray(v)) v.forEach(x=>x&&e.append(x)); else e.textContent=v;
+  return e;
+}
+
+$('calc').onclick=()=>{
+  limpar();
+  try{
+    const {d,nfe,inf}=ler();
+    const cst=$('cst').value.trim(), cls=$('cls').value.trim();
+    if(!['000','400','410'].includes(cst)) throw Error('Esta versão calcula CST 000, 400 e 410. Outros CST exigem grupos próprios (redução, diferimento, monofasia etc.).');
+    if(!/^\d{6}$/.test(cls)||!cls.startsWith(cst)) throw Error('cClassTrib deve ter 6 dígitos e começar pelo CST.');
+    const trib=cst==='000';
+    const [ru,rm,rc]=['uf','mun','cbs'].map(id=>{const v=num($(id).value,'alíquota');if(v>100)throw Error('Alíquota acima de 100%.');return Math.round(v*1e4)});
+    const calc=(b,r)=>Math.floor((b*r+5e5)/1e6);
+    const T={b:0,u:0,m:0,c:0}, vItens=[], alertas=[];
+    const dets=filhos(inf,'det');
+
+    dets.forEach((det,k)=>{
+      const imp=um(det,'imposto'), i=itens[k];
+      if(!imp) throw Error(`Item ${k+1} sem grupo imposto.`);
+      const antigo=um(imp,'IBSCBS');
+      if(antigo&&['gDif','gRed','gDevTrib','gTribRegular','gIBSCredPres','gCBSCredPres','gCredPresOper','gIBSCBSMono','gTransfCred','gAjusteCompet','gEstornoCred','gTribCompraGov','gCredPresIBSZFM','gALCZFMCBS'].some(n=>todos(antigo,n).length))
+        throw Error(`Item ${k+1} já tem grupo especial de IBS/CBS que seria perdido. Ajuste no emissor.`);
+      const b=trib?Math.round(num(i.inp.value,'base do item '+(k+1))*100):0;
+      const u=calc(b,ru), m=calc(b,rm), c=calc(b,rc);
+      T.b+=b;T.u+=u;T.m+=m;T.c+=c;
+      [u,m,c].forEach((v,j)=>i.cel[j].textContent=br(v));
+      const g=trib&&el(d,'gIBSCBS',[el(d,'vBC',xml(b)),
+        el(d,'gIBSUF',[el(d,'pIBSUF',(ru/1e4).toFixed(4)),el(d,'vIBSUF',xml(u))]),
+        el(d,'gIBSMun',[el(d,'pIBSMun',(rm/1e4).toFixed(4)),el(d,'vIBSMun',xml(m))]),
+        el(d,'vIBS',xml(u+m)),
+        el(d,'gCBS',[el(d,'pCBS',(rc/1e4).toFixed(4)),el(d,'vCBS',xml(c))])]);
+      const novo=el(d,'IBSCBS',[el(d,'CST',cst),el(d,'cClassTrib',cls),$('doa').checked&&el(d,'indDoacao','1'),g]);
+      antigo?antigo.replaceWith(novo):imp.append(novo);
+
+      const p=um(det,'prod');
+      let v=(txt(p,'indTot')==='0'?0:soma(p,'vProd'))-soma(p,'vDesc')+soma(p,'vFrete','vSeg','vOutro')
+        +soma(um(imp,'ICMS'),'vICMSST','vFCPST','vICMSMonoReten')+soma(um(imp,'IPI'),'vIPI')+soma(um(imp,'II'),'vII')
+        +soma(um(det,'impostoDevol'),'vIPIDevol');
+      todos(imp,'vICMSDeson').forEach(x=>{if(txt(x.parentNode,'indDeduzDeson')==='1')v-=cent(x.textContent)});
+      if(ano>=2027) v+=u+m+c+soma(um(imp,'IS'),'vIS');
+      vItens.push(v);
+    });
+
+    const total=um(inf,'total'), icms=um(total,'ICMSTot');
+    if(!icms) throw Error('Nota sem total/ICMSTot.');
+    const vNF=soma(icms,'vNF'), ibs=T.u+T.m;
+    const vNFTot=ano>=2027?vNF+ibs+T.c+soma(um(total,'ISTot'),'vIS'):vNF;
+    const z=n=>el(d,n,'0.00');
+    const tot=el(d,'IBSCBSTot',[el(d,'vBCIBSCBS',xml(T.b)),
+      el(d,'gIBS',[el(d,'gIBSUF',[z('vDif'),z('vDevTrib'),el(d,'vIBSUF',xml(T.u))]),
+        el(d,'gIBSMun',[z('vDif'),z('vDevTrib'),el(d,'vIBSMun',xml(T.m))]),
+        el(d,'vIBS',xml(ibs)),z('vCredPres'),z('vCredPresCondSus')]),
+      el(d,'gCBS',[z('vDif'),z('vDevTrib'),el(d,'vCBS',xml(T.c)),z('vCredPres'),z('vCredPresCondSus')])]);
+    ['IBSCBSTot','vNFTot'].forEach(n=>filhos(total,n).forEach(x=>x.remove()));
+    total.append(tot,el(d,'vNFTot',xml(vNFTot)));
+
+    const fecha=vItens.reduce((a,b)=>a+b,0)===vNFTot;
+    dets.forEach((det,k)=>{
+      filhos(det,'vItem').forEach(x=>x.remove());
+      if(fecha) det.insertBefore(el(d,'vItem',xml(vItens[k])),um(det,'DFeReferenciado')||null);
+    });
+    if(!fecha) alertas.push('vItem não foi gravado: a soma dos itens difere do vNFTot. Confira no emissor.');
+    if(['1','4'].includes(txt(um(inf,'emit'),'CRT'))) alertas.push('Emitente do Simples Nacional/MEI: as regras são diferentes. Confirme com a contabilidade.');
+    if(ano>=2029) alertas.push('Confira as alíquotas: não há padrão carregado para este ano.');
+    if(ano>=2027) alertas.push('vNFTot inclui IBS e CBS. Os grupos de cobrança e pagamento não foram alterados: confira os valores.');
+
+    todos(nfe,'Signature').concat([...nfe.getElementsByTagNameNS('http://www.w3.org/2000/09/xmldsig#','Signature')]).forEach(x=>x.remove());
+    saida='<?xml version="1.0" encoding="UTF-8"?>'+new XMLSerializer().serializeToString(nfe);
+    $('res').textContent=`NF-e ${txt(um(inf,'ide'),'nNF')}: ${dets.length} item(ns). Base ${br(T.b)}. IBS estadual ${br(T.u)}. IBS municipal ${br(T.m)}. IBS total ${br(ibs)}. CBS ${br(T.c)}. vNFTot ${br(vNFTot)}.`;
+    aviso(['Cálculo concluído. Arquivo sem assinatura e sem protocolo, não validado contra o XSD. Assine e valide no emissor.',...alertas].join('\n'));
+    $('baixar').disabled=false;
+  }catch(err){aviso(err.message,true)}
+};
+
+$('baixar').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([saida],{type:'application/xml'}));
+  a.download=nome+'_IBS_CBS.xml';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+</script>
+</body></html>
